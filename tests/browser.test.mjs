@@ -41,7 +41,7 @@ test('Pages subdirectory keeps the invite local and resolves original assets aft
  assert.equal(location.href,folder)
  assert.equal(ctx.__ccPage,folder)
  assert.equal(ctx.__ccJoin,invite)
- assert.deepEqual(scripts,[folder+'connected-coach.js'])
+ assert.deepEqual(scripts,[folder+'connected-coach.js?v=2'])
  document.write('<!DOCTYPE html><html><head lang="en"></head></html>')
  assert.equal(markup.length,2)
  for(const text of markup)assert.match(text,/<base href="https:\/\/vitrilx.github.io\/">/)

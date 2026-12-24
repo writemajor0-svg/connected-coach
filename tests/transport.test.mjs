@@ -133,8 +133,17 @@ test('Automatic pairing retries a dropped answer and leaves only a direct league
     for(const packet of mock.sent){
       assert(!JSON.stringify(packet).includes(code))
       if(packet.type==='HEARTBEAT')continue
-      assert(['OFFER','ANSWER'].includes(packet.type))
-      assert.match(packet.payload.sdp.sdp,/a=candidate:complete/)
+      assert(['OFFER','ANSWER','CANDIDATE'].includes(packet.type))
+      assert.match(packet.payload.connectionId,/^dc_/)
+      if(packet.type==='CANDIDATE'){
+        assert.equal(packet.payload.candidate.candidate,'candidate:complete')
+        continue
+      }
+      if(packet.type==='OFFER'){
+        assert.equal(packet.payload.serialization,'raw')
+        assert.equal(packet.payload.reliable,true)
+      }
+      assert.doesNotMatch(packet.payload.sdp.sdp,/a=candidate:complete/)
       assert.equal(packet.payload.metadata.tag.length,44)
     }
     const [home,away]=[0,1].map(i=>mock.channels.find(c=>c.me===i).dc)
