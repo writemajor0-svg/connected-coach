@@ -1513,7 +1513,7 @@ modules["settle"]=(()=>{
     const unplayed=h=>pending(h) && field(h,'human_win')==='unplayed'
     guard(pending(game) && unplayed(fix),mismatch)
     const zero=root.gml_Script_s_get_human_fixture_by_week(m,m,0)
-    guard(zero==null || zero===-4,noBye)
+    guard(zero==null || zero===-4 || zero===-1,noBye)
     const count=root.ds_list_size(m.gmlfixturelist)
     guard(Number.isInteger(count) && count>0 && count<=100,mismatch)
     let found=false
@@ -2017,7 +2017,7 @@ const manager=()=>{
 };
 function status(){
  const a=active(),m=root.RBC27?.master?.();
- return {coach:a?boot.coach():null,ready:!!(root.RBC27Saves&&root.RBSaveStorage&&root.RBC27&&root.RBC27Home?.state?.ready!==false),a,stage:Number(m?.gmlstage),slots:boot.slots(),recruiting:!!root.RBC27Recruiting,defense:!!root.RBDefense,native:['start','receive','stop','switchDefender','callCoverage'].every(k=>typeof root.RBC27H2HGameplay?.[k]==='function')};
+ return {coach:a?boot.coach():null,ready:!!(root.RBC27Saves&&root.RBSaveStorage&&root.RBC27&&root.RBC27Home?.state?.ready!==false),a,stage:Number(m?.gmlstage),slots:boot.slots(),recruiting:!!root.RBC27Recruiting,defense:!!root.RBDefense,native:['start','receive'].every(k=>typeof root.RBC27H2HGameplay?.[k]==='function')};
 }
 let detach=()=>{};
 function fillNames(m){
@@ -3076,7 +3076,7 @@ function normalizeInvite(code){
 function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState=()=>{}}){
  const key=normalizeInvite(invite);
  let ws,endpoint,alive=true,joined=false,accepting=false,timer,beat,remote,last,local,name,auth;
- const close=()=>{alive=false;clearInterval(beat);clearTimeout(timer);ws?.close();endpoint?.close()};
+ const close=()=>{alive=false;clearInterval(beat);clearTimeout(timer);ws?.close();collecting.clear();endpoint?.close()};
  function lost(reason){if(!alive)return;close();if(joined)onClose(reason);else onError(Error(reason))}
  function connected(dc){
   if(!alive||joined)return;
@@ -3084,6 +3084,48 @@ function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState=()=>{}
  }
  const schedule=(ms,why)=>{clearTimeout(timer);timer=setTimeout(()=>lost(why),ms)};
  const send=(type,payload)=>{if(ws?.readyState===1)ws.send(JSON.stringify({type,payload,dst:remote}))};
+ // Relay the description and its ICE candidates as separate PeerServer
+ // messages. Authenticate the complete description before opening a seat.
+ const collecting=new Map()
+ function announce(){
+  const {description,candidates}=last
+  send(me?'OFFER':'ANSWER',description)
+  for(const candidate of candidates)send('CANDIDATE',candidate)
+ }
+ function packets(id,desc,tag){
+  const connectionId='dc_'+id,lines=desc.sdp.split('\r\n')
+  const mid=lines.find(l=>l.startsWith('a=mid:'))?.slice(6)||'0'
+  const candidates=[],indices=[],base=[]
+  for(const [i,line] of lines.entries()){
+   if(!line.startsWith('a=candidate:')){base.push(line);continue}
+   indices.push(i)
+   candidates.push({type:'data',connectionId,candidate:{candidate:line.slice(2),sdpMLineIndex:0,sdpMid:mid}})
+  }
+  const description={type:'data',connectionId,sdp:{type:desc.type,sdp:base.join('\r\n')},metadata:{tag,indices}}
+  if(me)Object.assign(description,{label,serialization:'raw',reliable:true})
+  return {connectionId,description,candidates}
+ }
+ function assembled(msg){
+  const p=msg.payload,ref=p?.connectionId
+  if(!/^dc_[a-f0-9]{32}$/.test(ref)||p?.type!=='data')return
+  if(me&&ref!==last?.connectionId)return
+  const key=msg.src+'/'+ref
+  if(msg.type==='CANDIDATE'){
+   const batch=collecting.get(key),line=p.candidate?.candidate
+   if(!batch||typeof line!=='string'||!line.startsWith('candidate:')||line.length>2048||/[\n\r]/.test(line))return
+   batch.rows.push('a='+line)
+   if(batch.rows.length!==batch.header.metadata.indices.length)return
+   collecting.delete(key)
+   const {header,rows}=batch,lines=header.sdp.sdp.split('\r\n')
+   header.metadata.indices.forEach((offset,i)=>lines.splice(offset,0,rows[i]))
+   return {...header,sdp:{type:header.sdp.type,sdp:lines.join('\r\n')}}
+  }
+  const ix=p?.metadata?.indices
+  if(!Array.isArray(ix)||ix.length>96||!ix.every(n=>Number.isInteger(n)&&n>0&&n<8192)||!dataOnly(p.sdp?.sdp))return
+  if(!ix.length)return p
+  if(collecting.size>=8)collecting.delete(collecting.keys().next().value)
+  collecting.set(key,{header:p,rows:[]})
+ }
  const mac=(id,src,dest,sdp)=>text.encode(JSON.stringify([id,src,dest,sdp.type,sdp.sdp]));
  async function publish(code){
   const {id,sdp}=await decodeCode(code,me);
@@ -3091,8 +3133,8 @@ function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState=()=>{}
   const signature=await crypto.subtle.sign('HMAC',auth,mac(id,local,remote,desc));
   const tag=btoa(String.fromCharCode(...new Uint8Array(signature)));
   if(!alive||joined)return;
-  last={type:'data',connectionId:id,label,sdp:desc,metadata:{tag}};
-  send(me?'OFFER':'ANSWER',last);
+  last=packets(id,desc,tag);
+  announce();
   onState('Finding a direct route…');
   schedule(36000,'No direct route yet. Retry or use manual pairing.');
  }
@@ -3107,14 +3149,16 @@ function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState=()=>{}
   }
   if(msg.type==='ID-TAKEN')return lost('A host is already open. Close its other window and retry.');
   if(msg.type==='ERROR')return lost('The pairing service is unavailable. Try manual pairing.');
-  if(msg.type!==(me?'ANSWER':'OFFER')||typeof msg.src!=='string'||(me&&msg.src!==name))return;
-  const {connectionId:id,sdp,metadata}=msg.payload||{};
+  if((msg.type!==(me?'ANSWER':'OFFER')&&msg.type!=='CANDIDATE')||typeof msg.src!=='string'||(me&&msg.src!==name))return;
+  const decoded=assembled(msg)
+  if(!decoded)return
+  const {connectionId,sdp,metadata}=decoded,id=connectionId.slice(3);
   if(!/^[a-f0-9]{32}$/.test(id)||!dataOnly(sdp?.sdp)||sdp.type!==(me?'answer':'offer')||typeof metadata?.tag!=='string'||metadata.tag.length!==44)return;
   const sig=Uint8Array.from(atob(metadata.tag),c=>c.charCodeAt(0));
   if(!await crypto.subtle.verify('HMAC',auth,sig,mac(id,msg.src,local,sdp))||!alive||joined)return;
-  if(me&&id!==last?.connectionId)return;
+  if(me&&connectionId!==last?.connectionId)return;
   if(!me){
-   if(remote===msg.src&&last?.connectionId===id){send('ANSWER',last);return}
+   if(remote===msg.src&&last?.connectionId===connectionId){announce();return}
    if(remote&&remote!==msg.src)return;
    remote=msg.src;
    endpoint??=make()
@@ -3141,11 +3185,11 @@ function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState=()=>{}
   schedule(14000,'Pairing service unavailable. Use manual pairing.');
   ws=new WebSocket('wss://0.peerjs.com/peerjs?key=peerjs&id='+local+'&token='+newId()+'&version=1.5.5');
   ws.onmessage=e=>{if(typeof e.data==='string'&&e.data.length<200000)try{receive(JSON.parse(e.data)).catch(()=>{})}catch{}};
-  ws.onclose=()=>{if(!joined&&alive)lost('Pairing service unavailable. Retry or use manual pairing.')};
+  ws.onclose=e=>{if(!joined&&alive)lost('Pairing service closed'+(e?.code?' ('+e.code+')':'')+'. Retrying automatically.')};
   beat=setInterval(()=>{
    if(ws.readyState!==1)return;
    ws.send('{"type":"HEARTBEAT"}');
-   if(me&&last&&!joined)send('OFFER',last)
+   if(me&&last&&!joined)announce()
   },4500)
  }
  init().catch(e=>lost(e.message));
@@ -3357,7 +3401,7 @@ function session(change,game=globalThis.CoachRuntime){
  function paint(open){
   const s=state;
   const waiting=!!(s?.done?.[me()]&&!paired);
-  const blocked=identity&&config?.slot&&(!link||!s?.playing||waiting||consent&&!paired)&&!canRecover&&!pendingImport;
+  const blocked=identity&&config?.slot&&(!link||!s?.playing||waiting||consent&&!paired&&game.atTeamScreen()&&!error)&&!canRecover&&!pendingImport;
   const hold=blocked?(waiting?'Week complete. Waiting for the other coach.':!link?'Waiting for the other device.':!s?.playing?'Setting up both schools…':consent?'Waiting for kickoff…':'Syncing the league…'):''
   change({config,s,network,notice,error,phase,offer,choices,races,manual:!auto,link:!!link,identity,hold,
     scheduled:scheduled(),consent,canRecover,pendingImport,open,paired,lastBackup,busy})
@@ -3574,7 +3618,7 @@ function session(change,game=globalThis.CoachRuntime){
   if(!on){state=await request('huddle',{ready:false});stopGame();return}
   if(!ready()||!scheduled())throw Error('Wait for your scheduled matchup.')
   const info=game.status()
-  if(!info.native||!info.defense)throw Error('Head 2 Head or defense has not loaded. Return to Coach Mode and try again.')
+  if(!info.native)throw Error('Head 2 Head has not loaded. Return to Coach Mode and try again.')
   if(info.stage!==1||!info.a||info.a.week!==state.week)throw Error('Return to your school’s team screen to play.')
   await submit();await project()
   if(!scheduled())throw Error('The scheduled game has changed.')
@@ -3592,6 +3636,9 @@ function session(change,game=globalThis.CoachRuntime){
    return false
   }
   if(!scheduled()){if(paired||consent)stopGame();return false}
+  // Both coaches already opted in to this specific opener. If the link
+  // drops between the two bye commits, finish the outstanding bye on resume.
+  if(state.opening&&state.attempt&&state.huddle.every(Boolean)&&state.done.some(Boolean))consent=true
   if(!consent)return false
   if(!state.attempt)return true
   const {year,week,match:{home,away},attempt}=state
@@ -3684,7 +3731,7 @@ function mount(css){
  const game=globalThis.CoachRuntime
  const ui=session(refresh,game)
  function toggle(show){
-  if(show&&!opened)keepFocus=document.activeElement
+  if(show&&!opened){keepFocus=document.activeElement;last=''}
   opened=show;refresh(v)
   if(!opened&&!v.hold)try{keepFocus?.focus({preventScroll:true})}catch{}
  }
@@ -3745,7 +3792,7 @@ function mount(css){
    (manual?`<hr><h3>Manual pairing</h3><p>Open the same invite and choose manual pairing on both devices. The host sends an offer, then the guest sends the answer back.</p>
    ${offer?`<textarea id="offer" rows="3" readonly>${esc(offer)}</textarea>${btn('copy-offer',c.me?'Copy answer':'Copy offer','gold')}`:''}
    ${!c.me||!offer?`<form id="exchange"><label>${c.me?'Host offer':'Guest answer'}<textarea name="exchange" rows="3" required placeholder="Paste the full code"></textarea></label><button class="mint">Connect</button></form>`:''}`:
-   btn('manual','Use manual pairing'))+btn('reconnect','Retry automatic pairing','plain')+leave
+   btn('manual','Use manual pairing'))+(manual?btn('manual','Restart manual pairing'):'')+btn('reconnect','Retry automatic pairing','plain')+leave
   if(!s)return top+'<p>Checking the league…</p>'+leave
   if(c.me&&!s.claim)return top+`<h2>Choose a school</h2><p>${esc(s.teams[0].name)} has a coach. Pick another school for your new save.</p>
    <form id="claim"><input name="filter" id="filter" placeholder="Find a school" aria-label="Find a school" autocomplete="off"><select name="team" required aria-label="School"></select>

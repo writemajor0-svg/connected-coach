@@ -13,7 +13,7 @@
   if(!current.ok||!current.headers.get('Content-Type')?.includes('text/html'))throw Error('Original game unavailable.')
   const html=await current.text()
   if(!/Retro Bowl Ultimate/i.test(html))throw Error('The publisher’s start page has changed.')
-  const file=new URL('./connected-coach.js',location.href)
+  const file=new URL('./connected-coach.js?v=2',location.href)
   await new Promise((ok,no)=>{
    const s=document.createElement('script');s.onload=ok;s.onerror=()=>no(Error('Could not load the multiplayer add-on.'))
    s.src=file.href;document.head.append(s)
