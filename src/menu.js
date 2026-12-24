@@ -17,7 +17,7 @@ export function mount(css){
  const game=globalThis.CoachRuntime
  const ui=session(refresh,game)
  function toggle(show){
-  if(show&&!opened)keepFocus=document.activeElement
+  if(show&&!opened){keepFocus=document.activeElement;last=''}
   opened=show;refresh(v)
   if(!opened&&!v.hold)try{keepFocus?.focus({preventScroll:true})}catch{}
  }
@@ -78,7 +78,7 @@ export function mount(css){
    (manual?`<hr><h3>Manual pairing</h3><p>Open the same invite and choose manual pairing on both devices. The host sends an offer, then the guest sends the answer back.</p>
    ${offer?`<textarea id="offer" rows="3" readonly>${esc(offer)}</textarea>${btn('copy-offer',c.me?'Copy answer':'Copy offer','gold')}`:''}
    ${!c.me||!offer?`<form id="exchange"><label>${c.me?'Host offer':'Guest answer'}<textarea name="exchange" rows="3" required placeholder="Paste the full code"></textarea></label><button class="mint">Connect</button></form>`:''}`:
-   btn('manual','Use manual pairing'))+btn('reconnect','Retry automatic pairing','plain')+leave
+   btn('manual','Use manual pairing'))+(manual?btn('manual','Restart manual pairing'):'')+btn('reconnect','Retry automatic pairing','plain')+leave
   if(!s)return top+'<p>Checking the league…</p>'+leave
   if(c.me&&!s.claim)return top+`<h2>Choose a school</h2><p>${esc(s.teams[0].name)} has a coach. Pick another school for your new save.</p>
    <form id="claim"><input name="filter" id="filter" placeholder="Find a school" aria-label="Find a school" autocomplete="off"><select name="team" required aria-label="School"></select>

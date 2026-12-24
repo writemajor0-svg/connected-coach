@@ -81,7 +81,7 @@
     const unplayed=h=>pending(h) && field(h,'human_win')==='unplayed'
     guard(pending(game) && unplayed(fix),mismatch)
     const zero=root.gml_Script_s_get_human_fixture_by_week(m,m,0)
-    guard(zero==null || zero===-4,noBye)
+    guard(zero==null || zero===-4 || zero===-1,noBye)
     const count=root.ds_list_size(m.gmlfixturelist)
     guard(Number.isInteger(count) && count>0 && count<=100,mismatch)
     let found=false

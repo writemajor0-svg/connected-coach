@@ -13,7 +13,7 @@ const manager=()=>{
 };
 function status(){
  const a=active(),m=root.RBC27?.master?.();
- return {coach:a?boot.coach():null,ready:!!(root.RBC27Saves&&root.RBSaveStorage&&root.RBC27&&root.RBC27Home?.state?.ready!==false),a,stage:Number(m?.gmlstage),slots:boot.slots(),recruiting:!!root.RBC27Recruiting,defense:!!root.RBDefense,native:['start','receive','stop','switchDefender','callCoverage'].every(k=>typeof root.RBC27H2HGameplay?.[k]==='function')};
+ return {coach:a?boot.coach():null,ready:!!(root.RBC27Saves&&root.RBSaveStorage&&root.RBC27&&root.RBC27Home?.state?.ready!==false),a,stage:Number(m?.gmlstage),slots:boot.slots(),recruiting:!!root.RBC27Recruiting,defense:!!root.RBDefense,native:['start','receive'].every(k=>typeof root.RBC27H2HGameplay?.[k]==='function')};
 }
 let detach=()=>{};
 function fillNames(m){

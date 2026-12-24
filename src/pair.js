@@ -207,7 +207,7 @@ export function normalizeInvite(code){
 export function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState=()=>{}}){
  const key=normalizeInvite(invite);
  let ws,endpoint,alive=true,joined=false,accepting=false,timer,beat,remote,last,local,name,auth;
- const close=()=>{alive=false;clearInterval(beat);clearTimeout(timer);ws?.close();endpoint?.close()};
+ const close=()=>{alive=false;clearInterval(beat);clearTimeout(timer);ws?.close();collecting.clear();endpoint?.close()};
  function lost(reason){if(!alive)return;close();if(joined)onClose(reason);else onError(Error(reason))}
  function connected(dc){
   if(!alive||joined)return;
@@ -215,6 +215,48 @@ export function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState
  }
  const schedule=(ms,why)=>{clearTimeout(timer);timer=setTimeout(()=>lost(why),ms)};
  const send=(type,payload)=>{if(ws?.readyState===1)ws.send(JSON.stringify({type,payload,dst:remote}))};
+ // Relay the description and its ICE candidates as separate PeerServer
+ // messages. Authenticate the complete description before opening a seat.
+ const collecting=new Map()
+ function announce(){
+  const {description,candidates}=last
+  send(me?'OFFER':'ANSWER',description)
+  for(const candidate of candidates)send('CANDIDATE',candidate)
+ }
+ function packets(id,desc,tag){
+  const connectionId='dc_'+id,lines=desc.sdp.split('\r\n')
+  const mid=lines.find(l=>l.startsWith('a=mid:'))?.slice(6)||'0'
+  const candidates=[],indices=[],base=[]
+  for(const [i,line] of lines.entries()){
+   if(!line.startsWith('a=candidate:')){base.push(line);continue}
+   indices.push(i)
+   candidates.push({type:'data',connectionId,candidate:{candidate:line.slice(2),sdpMLineIndex:0,sdpMid:mid}})
+  }
+  const description={type:'data',connectionId,sdp:{type:desc.type,sdp:base.join('\r\n')},metadata:{tag,indices}}
+  if(me)Object.assign(description,{label,serialization:'raw',reliable:true})
+  return {connectionId,description,candidates}
+ }
+ function assembled(msg){
+  const p=msg.payload,ref=p?.connectionId
+  if(!/^dc_[a-f0-9]{32}$/.test(ref)||p?.type!=='data')return
+  if(me&&ref!==last?.connectionId)return
+  const key=msg.src+'/'+ref
+  if(msg.type==='CANDIDATE'){
+   const batch=collecting.get(key),line=p.candidate?.candidate
+   if(!batch||typeof line!=='string'||!line.startsWith('candidate:')||line.length>2048||/[\n\r]/.test(line))return
+   batch.rows.push('a='+line)
+   if(batch.rows.length!==batch.header.metadata.indices.length)return
+   collecting.delete(key)
+   const {header,rows}=batch,lines=header.sdp.sdp.split('\r\n')
+   header.metadata.indices.forEach((offset,i)=>lines.splice(offset,0,rows[i]))
+   return {...header,sdp:{type:header.sdp.type,sdp:lines.join('\r\n')}}
+  }
+  const ix=p?.metadata?.indices
+  if(!Array.isArray(ix)||ix.length>96||!ix.every(n=>Number.isInteger(n)&&n>0&&n<8192)||!dataOnly(p.sdp?.sdp))return
+  if(!ix.length)return p
+  if(collecting.size>=8)collecting.delete(collecting.keys().next().value)
+  collecting.set(key,{header:p,rows:[]})
+ }
  const mac=(id,src,dest,sdp)=>text.encode(JSON.stringify([id,src,dest,sdp.type,sdp.sdp]));
  async function publish(code){
   const {id,sdp}=await decodeCode(code,me);
@@ -222,8 +264,8 @@ export function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState
   const signature=await crypto.subtle.sign('HMAC',auth,mac(id,local,remote,desc));
   const tag=btoa(String.fromCharCode(...new Uint8Array(signature)));
   if(!alive||joined)return;
-  last={type:'data',connectionId:id,label,sdp:desc,metadata:{tag}};
-  send(me?'OFFER':'ANSWER',last);
+  last=packets(id,desc,tag);
+  announce();
   onState('Finding a direct route…');
   schedule(36000,'No direct route yet. Retry or use manual pairing.');
  }
@@ -238,14 +280,16 @@ export function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState
   }
   if(msg.type==='ID-TAKEN')return lost('A host is already open. Close its other window and retry.');
   if(msg.type==='ERROR')return lost('The pairing service is unavailable. Try manual pairing.');
-  if(msg.type!==(me?'ANSWER':'OFFER')||typeof msg.src!=='string'||(me&&msg.src!==name))return;
-  const {connectionId:id,sdp,metadata}=msg.payload||{};
+  if((msg.type!==(me?'ANSWER':'OFFER')&&msg.type!=='CANDIDATE')||typeof msg.src!=='string'||(me&&msg.src!==name))return;
+  const decoded=assembled(msg)
+  if(!decoded)return
+  const {connectionId,sdp,metadata}=decoded,id=connectionId.slice(3);
   if(!/^[a-f0-9]{32}$/.test(id)||!dataOnly(sdp?.sdp)||sdp.type!==(me?'answer':'offer')||typeof metadata?.tag!=='string'||metadata.tag.length!==44)return;
   const sig=Uint8Array.from(atob(metadata.tag),c=>c.charCodeAt(0));
   if(!await crypto.subtle.verify('HMAC',auth,sig,mac(id,msg.src,local,sdp))||!alive||joined)return;
-  if(me&&id!==last?.connectionId)return;
+  if(me&&connectionId!==last?.connectionId)return;
   if(!me){
-   if(remote===msg.src&&last?.connectionId===id){send('ANSWER',last);return}
+   if(remote===msg.src&&last?.connectionId===connectionId){announce();return}
    if(remote&&remote!==msg.src)return;
    remote=msg.src;
    endpoint??=make()
@@ -272,11 +316,11 @@ export function autoPair({me,invite,onOpen,onClose=()=>{},onError=()=>{},onState
   schedule(14000,'Pairing service unavailable. Use manual pairing.');
   ws=new WebSocket('wss://0.peerjs.com/peerjs?key=peerjs&id='+local+'&token='+newId()+'&version=1.5.5');
   ws.onmessage=e=>{if(typeof e.data==='string'&&e.data.length<200000)try{receive(JSON.parse(e.data)).catch(()=>{})}catch{}};
-  ws.onclose=()=>{if(!joined&&alive)lost('Pairing service unavailable. Retry or use manual pairing.')};
+  ws.onclose=e=>{if(!joined&&alive)lost('Pairing service closed'+(e?.code?' ('+e.code+')':'')+'. Retrying automatically.')};
   beat=setInterval(()=>{
    if(ws.readyState!==1)return;
    ws.send('{"type":"HEARTBEAT"}');
-   if(me&&last&&!joined)send('OFFER',last)
+   if(me&&last&&!joined)announce()
   },4500)
  }
  init().catch(e=>lost(e.message));

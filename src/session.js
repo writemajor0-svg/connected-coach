@@ -30,7 +30,7 @@ export function session(change,game=globalThis.CoachRuntime){
  function paint(open){
   const s=state;
   const waiting=!!(s?.done?.[me()]&&!paired);
-  const blocked=identity&&config?.slot&&(!link||!s?.playing||waiting||consent&&!paired)&&!canRecover&&!pendingImport;
+  const blocked=identity&&config?.slot&&(!link||!s?.playing||waiting||consent&&!paired&&game.atTeamScreen()&&!error)&&!canRecover&&!pendingImport;
   const hold=blocked?(waiting?'Week complete. Waiting for the other coach.':!link?'Waiting for the other device.':!s?.playing?'Setting up both schools…':consent?'Waiting for kickoff…':'Syncing the league…'):''
   change({config,s,network,notice,error,phase,offer,choices,races,manual:!auto,link:!!link,identity,hold,
     scheduled:scheduled(),consent,canRecover,pendingImport,open,paired,lastBackup,busy})
@@ -247,7 +247,7 @@ export function session(change,game=globalThis.CoachRuntime){
   if(!on){state=await request('huddle',{ready:false});stopGame();return}
   if(!ready()||!scheduled())throw Error('Wait for your scheduled matchup.')
   const info=game.status()
-  if(!info.native||!info.defense)throw Error('Head 2 Head or defense has not loaded. Return to Coach Mode and try again.')
+  if(!info.native)throw Error('Head 2 Head has not loaded. Return to Coach Mode and try again.')
   if(info.stage!==1||!info.a||info.a.week!==state.week)throw Error('Return to your school’s team screen to play.')
   await submit();await project()
   if(!scheduled())throw Error('The scheduled game has changed.')
@@ -265,6 +265,9 @@ export function session(change,game=globalThis.CoachRuntime){
    return false
   }
   if(!scheduled()){if(paired||consent)stopGame();return false}
+  // Both coaches already opted in to this specific opener. If the link
+  // drops between the two bye commits, finish the outstanding bye on resume.
+  if(state.opening&&state.attempt&&state.huddle.every(Boolean)&&state.done.some(Boolean))consent=true
   if(!consent)return false
   if(!state.attempt)return true
   const {year,week,match:{home,away},attempt}=state
